@@ -114,3 +114,68 @@ class CameraController(context: Context) {
                 camera.close()
                 device = null
             }
+
+            override fun onError(camera: CameraDevice, error: Int) {
+                camera.close()
+                device = null
+                onFail("Camera error $error")
+            }
+        }, handler)
+    }
+
+    private fun configure(cam: CameraDevice, onFail: (String) -> Unit, onReady: () -> Unit) {
+        session?.close()
+        session = null
+
+        cam.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(s: CameraCaptureSession) {
+                session = s
+                try {
+                    applyRequest()
+                    onReady()
+                } catch (e: Exception) {
+                    onFail("Request failed: $e")
+                }
+            }
+
+            override fun onConfigureFailed(s: CameraCaptureSession) {
+                onFail("Session configure failed")
+            }
+        }, handler)
+    }
+
+    // Builds the repeating request from the current surfaces, template, focus, and zoom.
+    private fun applyRequest() {
+        val cam = device ?: return
+        val s = session ?: return
+        val request = cam.createCaptureRequest(template).apply {
+            surfaces.forEach { addTarget(it) }
+            if (recording) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
+
+            val d = focusDiopters
+            if (d == null) {
+                set(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    if (recording) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                    else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                )
+            } else {
+                set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                set(CaptureRequest.LENS_FOCUS_DISTANCE, d)
+            }
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
+            }
+        }.build()
+        s.setRepeatingRequest(request, null, handler)
+    }
+
+    fun release() {
+        session?.close()
+        session = null
+        device?.close()
+        device = null
+        thread.quitSafely()
+    }
+}
