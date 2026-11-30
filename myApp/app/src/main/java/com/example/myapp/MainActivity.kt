@@ -38,6 +38,7 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private lateinit var camera: CameraController
+    private lateinit var root: FrameLayout
     private lateinit var recordButton: Button
     private lateinit var statusText: TextView
     private lateinit var timerText: TextView
@@ -45,6 +46,10 @@ class MainActivity : Activity() {
     private lateinit var focusToggle: Button
     private lateinit var focusWheel: FocusWheel
     private lateinit var focusReadout: TextView
+    private lateinit var zoomToggle: Button
+    private lateinit var zoomWheel: FocusWheel
+    private lateinit var zoomReadout: TextView
+    private lateinit var zoomPopup: LinearLayout
 
     private var recorder: Recorder? = null
     private var pendingUri: Uri? = null
@@ -57,6 +62,11 @@ class MainActivity : Activity() {
     // Focus state. minDiopters is the closest focus the lens supports (0 means no manual focus).
     private var minDiopters = 0f
     private var manualFocus = false
+
+    // Zoom state. The wheel runs from the lowest to the highest zoom the camera supports.
+    private var zoomMin = 1f
+    private var zoomMax = 1f
+    private var zoomVisible = false
 
     private val timerHandler = Handler(Looper.getMainLooper())
     private val timerTick = object : Runnable {
@@ -82,6 +92,9 @@ class MainActivity : Activity() {
 
         camera = CameraController(this)
         minDiopters = camera.minFocusDiopters()
+        val zoomRange = camera.zoomRange()
+        zoomMin = zoomRange.first
+        zoomMax = zoomRange.second
 
         // The preview fills the whole screen. AspectSurfaceView letterboxes it to 16:9.
         preview = AspectSurfaceView(this)
@@ -132,7 +145,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-        )        
+        )
 
         timerText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -158,7 +171,6 @@ class MainActivity : Activity() {
         )
 
         // Middle row: empty space on the left, and the focus column pinned to the right edge.
-        // The column takes all the height the middle row has, so the wheel grows with the screen.
         val middleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -212,7 +224,7 @@ class MainActivity : Activity() {
             )
         )
 
-        // Bottom bar: REC centered, AUTO/MANUAL toggle on the left so it's always reachable.
+        // Bottom bar: left half holds ZOOM above AF/MF, right half holds REC.
         recordButton = Button(this).apply {
             text = "REC"
             setTextColor(Color.WHITE)
@@ -226,6 +238,15 @@ class MainActivity : Activity() {
             setOnClickListener { toggleRecord() }
         }
 
+        zoomToggle = Button(this).apply {
+            text = "ZOOM"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isAllCaps = false
+            pill(this, dp(12), dp(6))
+            setOnClickListener { toggleZoomPopup() }
+        }
+
         focusToggle = Button(this).apply {
             setTextColor(Color.WHITE)
             textSize = 12f
@@ -234,8 +255,25 @@ class MainActivity : Activity() {
             setOnClickListener { toggleFocusMode() }
         }
 
-        // Bottom bar: AF/MF on the left half, REC on the right.
-        // The left half stays free for future controls such as zoom, white balance, and ISO.
+        val leftStack = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+        }
+        leftStack.addView(
+            zoomToggle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+        )
+        leftStack.addView(
+            focusToggle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -243,7 +281,7 @@ class MainActivity : Activity() {
 
         val leftHalf = FrameLayout(this)
         leftHalf.addView(
-            focusToggle,
+            leftStack,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -252,7 +290,7 @@ class MainActivity : Activity() {
         )
         bottomBar.addView(
             leftHalf,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 5f)
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
 
         val rightHalf = FrameLayout(this)
@@ -277,8 +315,39 @@ class MainActivity : Activity() {
             )
         )
 
-        // Root stacks: black background, preview, thirds grid, then controls on top.
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // Zoom popup: a readout and a transparent wheel. It sits above the ZOOM button and is hidden by default.
+        zoomReadout = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            text = "1.0x"
+            pill(this, dp(10), dp(4))
+        }
+
+        zoomWheel = FocusWheel(this).apply {
+            value = 0f
+            onChange = { v -> onZoomDragged(v) }
+        }
+
+        zoomPopup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            addView(
+                zoomReadout,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                zoomWheel,
+                LinearLayout.LayoutParams(dp(56), dp(180)).apply { setMargins(0, dp(8), 0, 0) }
+            )
+        }
+
+        // Root stacks: black background, preview, thirds grid, controls, then the zoom popup on top.
+        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         root.addView(
             preview,
             FrameLayout.LayoutParams(
@@ -301,11 +370,24 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        root.addView(
+            zoomPopup,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.START or Gravity.BOTTOM
+            )
+        )
+
+        // Tapping any empty part of the screen closes the zoom popup. Buttons and wheels consume their own taps.
+        root.isClickable = true
+        root.setOnClickListener { if (zoomVisible) hideZoomPopup() }
 
         setContentView(root)
         updateFocusUi()
+        updateZoomUi()
 
-        showStatus("Starting camera...", 1000)
+        showStatus("Starting camera...", 4000)
 
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             permissionGranted = true
@@ -333,6 +415,52 @@ class MainActivity : Activity() {
         camera.startPreview(preview.holder.surface) { message ->
             runOnUiThread { showStatus(message, 8_000) }
         }
+    }
+
+    // ---- Zoom ----
+
+    private fun toggleZoomPopup() {
+        if (zoomVisible) hideZoomPopup() else showZoomPopup()
+    }
+
+    private fun showZoomPopup() {
+        positionZoomPopup()
+        zoomPopup.visibility = View.VISIBLE
+        zoomVisible = true
+    }
+
+    private fun hideZoomPopup() {
+        zoomPopup.visibility = View.GONE
+        zoomVisible = false
+    }
+
+    // Places the popup just above the ZOOM button, left-aligned with it.
+    private fun positionZoomPopup() {
+        val rootLoc = IntArray(2)
+        val btnLoc = IntArray(2)
+        root.getLocationInWindow(rootLoc)
+        zoomToggle.getLocationInWindow(btnLoc)
+        val lp = zoomPopup.layoutParams as FrameLayout.LayoutParams
+        lp.leftMargin = btnLoc[0] - rootLoc[0]
+        lp.bottomMargin = root.height - (btnLoc[1] - rootLoc[1]) + dp(8)
+        zoomPopup.layoutParams = lp
+    }
+
+    private fun onZoomDragged(v: Float) {
+        val ratio = zoomFromWheel(v)
+        zoomReadout.text = String.format(Locale.US, "%.1fx", ratio)
+        camera.setZoomRatio(ratio)
+    }
+
+    // Maps the wheel to zoom on a logarithmic scale, so equal drags feel like equal zoom steps.
+    private fun zoomFromWheel(v: Float): Float {
+        if (zoomMax <= zoomMin) return zoomMin
+        return (zoomMin * Math.pow((zoomMax / zoomMin).toDouble(), v.toDouble())).toFloat()
+    }
+
+    private fun updateZoomUi() {
+        zoomToggle.isEnabled = zoomMax > zoomMin
+        zoomReadout.text = String.format(Locale.US, "%.1fx", zoomFromWheel(zoomWheel.value))
     }
 
     // ---- Focus ----

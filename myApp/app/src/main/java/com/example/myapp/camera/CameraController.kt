@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
@@ -20,13 +21,16 @@ class CameraController(context: Context) {
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
 
-    // What the current session was built from, so focus changes can rebuild the repeating request.
+    // What the current session was built from, so setting changes can rebuild the repeating request.
     private var surfaces: List<Surface> = emptyList()
     private var template = CameraDevice.TEMPLATE_PREVIEW
     private var recording = false
 
     // Null means autofocus. A value means manual focus at that distance, in diopters (1 / metres).
     @Volatile private var focusDiopters: Float? = null
+
+    // Digital zoom ratio. 1.0 is the default framing, and the sensor is cropped as this rises.
+    @Volatile private var zoomRatio = 1f
 
     private val backId: String? by lazy {
         manager.cameraIdList.firstOrNull {
@@ -42,9 +46,25 @@ class CameraController(context: Context) {
             .get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
     }
 
+    // The lowest and highest zoom ratios the back camera supports. Stays on the main lens throughout.
+    fun zoomRange(): Pair<Float, Float> {
+        val id = backId ?: return 1f to 1f
+        val c = manager.getCameraCharacteristics(id)
+        if (Build.VERSION.SDK_INT >= 30) {
+            c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { return it.lower to it.upper }
+        }
+        val max = c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        return 1f to max
+    }
+
     // Pass null for autofocus, or a diopter value for manual focus.
     fun setFocusDiopters(diopters: Float?) {
         focusDiopters = diopters
+        handler.post { runCatching { applyRequest() } }
+    }
+
+    fun setZoomRatio(ratio: Float) {
+        zoomRatio = ratio
         handler.post { runCatching { applyRequest() } }
     }
 
@@ -94,64 +114,3 @@ class CameraController(context: Context) {
                 camera.close()
                 device = null
             }
-
-            override fun onError(camera: CameraDevice, error: Int) {
-                camera.close()
-                device = null
-                onFail("Camera error $error")
-            }
-        }, handler)
-    }
-
-    private fun configure(cam: CameraDevice, onFail: (String) -> Unit, onReady: () -> Unit) {
-        session?.close()
-        session = null
-
-        cam.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
-            override fun onConfigured(s: CameraCaptureSession) {
-                session = s
-                try {
-                    applyRequest()
-                    onReady()
-                } catch (e: Exception) {
-                    onFail("Request failed: $e")
-                }
-            }
-
-            override fun onConfigureFailed(s: CameraCaptureSession) {
-                onFail("Session configure failed")
-            }
-        }, handler)
-    }
-
-    // Builds the repeating request from the current surfaces, template, and focus setting.
-    private fun applyRequest() {
-        val cam = device ?: return
-        val s = session ?: return
-        val request = cam.createCaptureRequest(template).apply {
-            surfaces.forEach { addTarget(it) }
-            if (recording) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
-
-            val d = focusDiopters
-            if (d == null) {
-                set(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    if (recording) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                    else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                )
-            } else {
-                set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-                set(CaptureRequest.LENS_FOCUS_DISTANCE, d)
-            }
-        }.build()
-        s.setRepeatingRequest(request, null, handler)
-    }
-
-    fun release() {
-        session?.close()
-        session = null
-        device?.close()
-        device = null
-        thread.quitSafely()
-    }
-}
