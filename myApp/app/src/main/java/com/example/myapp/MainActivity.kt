@@ -128,11 +128,8 @@ class MainActivity : Activity() {
             }
         }
 
-        // Top bar: transient status on the left, timer on the right.
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        // Top bar: transient status on the left, timer centred across the top.
+        val topBar = FrameLayout(this)
 
         statusText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -141,9 +138,10 @@ class MainActivity : Activity() {
         }
         topBar.addView(
             statusText,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.START or Gravity.TOP
             )
         )
 
@@ -156,10 +154,11 @@ class MainActivity : Activity() {
         }
         topBar.addView(
             timerText,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(12), 0, 0, 0) }
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            )
         )
 
         overlay.addView(
