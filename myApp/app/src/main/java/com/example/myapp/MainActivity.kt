@@ -441,7 +441,7 @@ class MainActivity : Activity() {
         root.getLocationInWindow(rootLoc)
         zoomToggle.getLocationInWindow(btnLoc)
         val lp = zoomPopup.layoutParams as FrameLayout.LayoutParams
-        lp.leftMargin = btnLoc[0] - rootLoc[0]
+        lp.leftMargin = btnLoc[0] - rootLoc[0] + dp(40)
         lp.bottomMargin = root.height - (btnLoc[1] - rootLoc[1]) + dp(8)
         zoomPopup.layoutParams = lp
     }
