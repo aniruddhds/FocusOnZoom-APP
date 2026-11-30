@@ -1,10 +1,18 @@
-*.iml
+# Gradle and build output
 .gradle/
-local.properties
-.idea/
 build/
 app/build/
-.DS_Store
-captures/
-.externalNativeBuild/
+.build/
 .cxx/
+.externalNativeBuild/
+captures/
+
+# Android Studio and IDE files
+.idea/
+*.iml
+
+# Machine-specific settings
+local.properties
+
+# System files
+.DS_Store
