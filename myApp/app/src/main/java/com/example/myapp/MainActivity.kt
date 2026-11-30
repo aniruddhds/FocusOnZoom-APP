@@ -1,0 +1,527 @@
+package com.example.myapp
+
+import android.Manifest
+import android.app.Activity
+import android.content.ContentValues
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.example.myapp.camera.CameraController
+import com.example.myapp.camera.Recorder
+import com.example.myapp.ui.AspectSurfaceView
+import com.example.myapp.ui.FocusWheel
+import com.example.myapp.ui.GridOverlay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : Activity() {
+
+    private lateinit var camera: CameraController
+    private lateinit var recordButton: Button
+    private lateinit var statusText: TextView
+    private lateinit var timerText: TextView
+    private lateinit var preview: AspectSurfaceView
+    private lateinit var focusToggle: Button
+    private lateinit var focusWheel: FocusWheel
+    private lateinit var focusReadout: TextView
+
+    private var recorder: Recorder? = null
+    private var pendingUri: Uri? = null
+    private var pendingName: String? = null
+    private var recordStartMs = 0L
+    private var surfaceReady = false
+    private var started = false
+    private var permissionGranted = false
+
+    // Focus state. minDiopters is the closest focus the lens supports (0 means no manual focus).
+    private var minDiopters = 0f
+    private var manualFocus = false
+
+    private val timerHandler = Handler(Looper.getMainLooper())
+    private val timerTick = object : Runnable {
+        override fun run() {
+            timerText.text = formatHms(SystemClock.elapsedRealtime() - recordStartMs)
+            timerHandler.postDelayed(this, 500)
+        }
+    }
+
+    // Hides the status pill with a fade once its display time runs out.
+    private val statusHandler = Handler(Looper.getMainLooper())
+    private val fadeOutStatus = Runnable {
+        statusText.animate()
+            .alpha(0f)
+            .setDuration(600)
+            .withEndAction { statusText.visibility = View.GONE }
+            .start()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+
+        camera = CameraController(this)
+        minDiopters = camera.minFocusDiopters()
+
+        // The preview fills the whole screen. AspectSurfaceView letterboxes it to 16:9.
+        preview = AspectSurfaceView(this)
+        preview.holder.setFixedSize(1920, 1080)
+        preview.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                surfaceReady = true
+                maybeStart()
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                surfaceReady = false
+            }
+        })
+
+        // Controls sit on top of the preview. Padding keeps them clear of system bars and camera cutouts.
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnApplyWindowInsetsListener { v, insets ->
+                val cutout = if (Build.VERSION.SDK_INT >= 28) insets.displayCutout else null
+                val minPad = dp(16)
+                v.setPadding(
+                    maxOf(minPad, insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
+                    maxOf(minPad / 2, insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                    maxOf(minPad, insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
+                    maxOf(minPad / 2, insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0)
+                )
+                insets
+            }
+        }
+
+        // Top bar: transient status on the left, timer on the right.
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        statusText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            pill(this, dp(8), dp(4))
+        }
+        topBar.addView(
+            statusText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )        
+
+        timerText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            typeface = Typeface.MONOSPACE
+            text = "00:00:00"
+            pill(this, dp(12), dp(6))
+        }
+        topBar.addView(
+            timerText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(12), 0, 0, 0) }
+        )
+
+        overlay.addView(
+            topBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        // Middle row: empty space on the left, and the focus column pinned to the right edge.
+        // The column takes all the height the middle row has, so the wheel grows with the screen.
+        val middleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        middleRow.addView(
+            View(this),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        )
+
+        focusReadout = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            pill(this, dp(10), dp(4))
+        }
+
+        focusWheel = FocusWheel(this).apply {
+            value = 1f
+            background = roundedBackground("#66000000")
+            onChange = { v -> onFocusDragged(v) }
+        }
+
+        val focusColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        focusColumn.addView(
+            focusReadout,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        focusColumn.addView(
+            focusWheel,
+            LinearLayout.LayoutParams(dp(56), dp(380)).apply { setMargins(0, dp(8), 0, dp(8)) }
+        )
+        middleRow.addView(
+            focusColumn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        overlay.addView(
+            middleRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        // Bottom bar: REC centered, AUTO/MANUAL toggle on the left so it's always reachable.
+        recordButton = Button(this).apply {
+            text = "REC"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(32), dp(12), dp(32), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E53935"))
+                cornerRadius = dp(28).toFloat()
+            }
+            setOnClickListener { toggleRecord() }
+        }
+
+        focusToggle = Button(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isAllCaps = false
+            pill(this, dp(12), dp(6))
+            setOnClickListener { toggleFocusMode() }
+        }
+
+        // Bottom bar: AF/MF on the left half, REC on the right.
+        // The left half stays free for future controls such as zoom, white balance, and ISO.
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val leftHalf = FrameLayout(this)
+        leftHalf.addView(
+            focusToggle,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL or Gravity.START
+            )
+        )
+        bottomBar.addView(
+            leftHalf,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 5f)
+        )
+
+        val rightHalf = FrameLayout(this)
+        rightHalf.addView(
+            recordButton,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL or Gravity.END
+            )
+        )
+        bottomBar.addView(
+            rightHalf,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        overlay.addView(
+            bottomBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        // Root stacks: black background, preview, thirds grid, then controls on top.
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        root.addView(
+            preview,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
+        root.addView(
+            GridOverlay(this),
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(root)
+        updateFocusUi()
+
+        showStatus("Starting camera...", 1000)
+
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            permissionGranted = true
+            maybeStart()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            permissionGranted = true
+            maybeStart()
+        } else {
+            showStatus("Camera permission denied.", 10_000)
+        }
+    }
+
+    private fun maybeStart() {
+        if (!permissionGranted || !surfaceReady || started) return
+        started = true
+        camera.startPreview(preview.holder.surface) { message ->
+            runOnUiThread { showStatus(message, 8_000) }
+        }
+    }
+
+    // ---- Focus ----
+
+    // Switches between autofocus and manual. The wheel only appears in manual mode.
+    private fun toggleFocusMode() {
+        manualFocus = !manualFocus
+        camera.setFocusDiopters(if (manualFocus) diopters(focusWheel.value) else null)
+        updateFocusUi()
+    }
+
+    private fun onFocusDragged(v: Float) {
+        if (manualFocus) camera.setFocusDiopters(diopters(v))
+        updateReadout()
+    }
+
+    // Shows or hides the wheel and readout, and labels the toggle with the current mode.
+    private fun updateFocusUi() {
+        val fixed = minDiopters <= 0f
+        focusToggle.isEnabled = !fixed
+        focusToggle.text = if (manualFocus) "MF" else "AF"
+        focusWheel.visibility = if (manualFocus && !fixed) View.VISIBLE else View.GONE
+        focusReadout.visibility = if (manualFocus || fixed) View.VISIBLE else View.GONE
+        updateReadout()
+    }
+
+    private fun updateReadout() {
+        focusReadout.text = if (minDiopters <= 0f) {
+            "fixed focus"
+        } else {
+            formatDistance(diopters(focusWheel.value))
+        }
+    }
+
+    // Wheel value 0 is the nearest focus and 1 is infinity. Diopters are 1 / distance in metres.
+    private fun diopters(v: Float): Float = (1f - v) * minDiopters
+
+    private fun formatDistance(d: Float): String {
+        if (d <= 0f) return "\u221E"
+        val metres = 1f / d
+        return if (metres < 1f) {
+            String.format(Locale.US, "%.0f cm", metres * 100f)
+        } else {
+            String.format(Locale.US, "%.2f m", metres)
+        }
+    }
+
+    // ---- Recording ----
+
+    private fun toggleRecord() {
+        if (recorder == null) startRecording() else stopRecording()
+    }
+
+    private fun startRecording() {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = "camprobe_$stamp.mp4"
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/camprobe")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            showStatus("Could not create file in Movies", 8_000)
+            return
+        }
+        val pfd = contentResolver.openFileDescriptor(uri, "rw")
+        if (pfd == null) {
+            showStatus("Could not open file for writing", 8_000)
+            contentResolver.delete(uri, null, null)
+            return
+        }
+
+        val rec = Recorder(pfd, recordingOrientationHint())
+        val encoderSurface = try {
+            rec.prepare()
+        } catch (e: Exception) {
+            showStatus("Recorder failed: $e", 8_000)
+            pfd.close()
+            contentResolver.delete(uri, null, null)
+            return
+        }
+
+        pendingUri = uri
+        pendingName = name
+        recorder = rec
+        recordButton.text = "STOP"
+        showStatus("Recording...", 2_000)
+
+        recordStartMs = SystemClock.elapsedRealtime()
+        timerText.text = "00:00:00"
+        timerHandler.post(timerTick)
+
+        camera.startRecording(preview.holder.surface, encoderSurface) { message ->
+            runOnUiThread { showStatus(message, 8_000) }
+        }
+    }
+
+    private fun stopRecording() {
+        val rec = recorder ?: return
+        recordButton.isEnabled = false
+        showStatus("Finishing file...", 60_000)
+
+        // Freeze the timer on the final elapsed time.
+        timerHandler.removeCallbacks(timerTick)
+        timerText.text = formatHms(SystemClock.elapsedRealtime() - recordStartMs)
+
+        camera.stopRecording(
+            preview.holder.surface,
+            onStopped = {
+                // Finalizing the file waits on the encoder, so keep it off the UI thread.
+                Thread {
+                    rec.stop()
+                    val name = pendingName ?: "recording"
+                    pendingUri?.let { uri ->
+                        val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                        contentResolver.update(uri, done, null, null)
+                    }
+                    pendingUri = null
+                    pendingName = null
+                    val error = rec.error.get()
+                    runOnUiThread {
+                        recorder = null
+                        recordButton.text = "REC"
+                        recordButton.isEnabled = true
+                        val message = if (error == null) "Saved $name" else "Saved $name (error: $error)"
+                        showStatus(message, 5_000)
+                    }
+                }.start()
+            },
+            onFail = { message -> runOnUiThread { showStatus(message, 8_000) } }
+        )
+    }
+
+    // Shows a message in the status pill, then fades it out after durationMs. Call on the UI thread.
+    private fun showStatus(message: String, durationMs: Long) {
+        statusHandler.removeCallbacks(fadeOutStatus)
+        statusText.animate().cancel()
+        statusText.text = message
+        statusText.alpha = 1f
+        statusText.visibility = View.VISIBLE
+        statusHandler.postDelayed(fadeOutStatus, durationMs)
+    }
+
+    // Works out how the file should be rotated so it plays the way the phone was held.
+    private fun recordingOrientationHint(): Int {
+        val manager = getSystemService(CAMERA_SERVICE) as CameraManager
+        val id = manager.cameraIdList.firstOrNull {
+            manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
+                CameraMetadata.LENS_FACING_BACK
+        } ?: return 0
+        val sensor = manager.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val display = when (windowManager.defaultDisplay.rotation) {
+            Surface.ROTATION_0 -> 0
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            else -> 270
+        }
+        return (sensor - display + 360) % 360
+    }
+
+    // Turns milliseconds into HH:MM:SS, e.g. 00:03:27.
+    private fun formatHms(ms: Long): String {
+        val total = ms / 1000
+        val h = total / 3600
+        val m = (total % 3600) / 60
+        val s = total % 60
+        return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+    }
+
+    private fun roundedBackground(color: String): GradientDrawable = GradientDrawable().apply {
+        setColor(Color.parseColor(color))
+        cornerRadius = dp(12).toFloat()
+    }
+
+    // Gives a view a dark rounded background and padding, so it reads over the video.
+    private fun pill(view: TextView, padX: Int, padY: Int) {
+        view.setPadding(padX, padY, padX, padY)
+        view.background = roundedBackground("#99000000")
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onDestroy() {
+        super.onDestroy()
+        timerHandler.removeCallbacks(timerTick)
+        statusHandler.removeCallbacks(fadeOutStatus)
+        if (::camera.isInitialized) camera.release()
+        recorder?.let { rec -> Thread { rec.stop() }.start() }
+    }
+}
