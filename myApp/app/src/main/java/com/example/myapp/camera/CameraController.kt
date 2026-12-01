@@ -171,6 +171,14 @@ class CameraController(context: Context) {
         s.setRepeatingRequest(request, null, handler)
     }
 
+    // Closes the camera without stopping the background thread, so it can reopen when the screen returns.
+    fun stop() {
+        session?.close()
+        session = null
+        device?.close()
+        device = null
+    }    
+
     fun release() {
         session?.close()
         session = null

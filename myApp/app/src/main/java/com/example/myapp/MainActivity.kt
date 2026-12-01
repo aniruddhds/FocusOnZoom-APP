@@ -111,6 +111,10 @@ class MainActivity : ComponentActivity() {
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceReady = false
+                if(started){
+                    started = false
+                    camera.stop()
+                }
             }
         })
 
