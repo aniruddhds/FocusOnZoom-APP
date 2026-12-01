@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
+import android.view.HapticFeedbackConstants
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -36,6 +37,7 @@ import com.example.myapp.ui.GridOverlay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
 
@@ -75,6 +77,7 @@ class MainActivity : ComponentActivity() {
     // Exposure compensation state. evLower is the index at the left end of the slider.
     private var evLower = 0
     private var evStepEv = 0f
+    private var lastWholeEv: Int? = null
 
     private val timerHandler = Handler(Looper.getMainLooper())
     private val timerTick = object : Runnable {
@@ -504,6 +507,17 @@ class MainActivity : ComponentActivity() {
         val index = progress + evLower
         camera.setExposureIndex(index)
         updateEvLabel(index)
+
+        val ev = index * evStepEv
+        val whole = Math.round(ev)
+        val onWhole = abs(ev - whole) < 0.05f
+
+        if(!onWhole){
+            lastWholeEv = null
+        } else if(whole != lastWholeEv){
+            lastWholeEv = whole
+            evSlider.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
     }
 
     // Shows the exposure value in EV, for example "EV +0.7". Index 0 is no compensation.
