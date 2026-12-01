@@ -135,12 +135,13 @@ class MainActivity : ComponentActivity() {
         // Controls sit on top of the preview. Padding keeps them clear of system bars and camera cutouts.
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
             setOnApplyWindowInsetsListener { v, insets ->
                 val cutout = if (Build.VERSION.SDK_INT >= 28) insets.displayCutout else null
                 val minPad = dp(16)
                 v.setPadding(
                     maxOf(minPad, insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
-                    maxOf(minPad / 2, insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                    maxOf(dp(2), insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
                     maxOf(minPad, insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
                     maxOf(minPad / 2, insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0)
                 )
@@ -149,7 +150,10 @@ class MainActivity : ComponentActivity() {
         }
 
         // Top bar: status on the left, exposure slider in the centre, settings on the right.
-        val topBar = FrameLayout(this)
+        val topBar = FrameLayout(this).apply{
+            clipChildren = false
+            clipToPadding = false
+        }
 
         statusText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -196,7 +200,7 @@ class MainActivity : ComponentActivity() {
             )
             addView(
                 evSlider,
-                LinearLayout.LayoutParams(dp(180), LinearLayout.LayoutParams.WRAP_CONTENT)
+                LinearLayout.LayoutParams(dp(280), LinearLayout.LayoutParams.WRAP_CONTENT)
                     .apply { setMargins(dp(8), 0, 0, 0) }
             )
         }
@@ -377,6 +381,7 @@ class MainActivity : ComponentActivity() {
             )
         )
 
+        timerText.translationY = dp(10).toFloat()
         val rightHalf = FrameLayout(this)
         rightHalf.addView(
             recordButton,
