@@ -1,8 +1,8 @@
 package com.example.myapp
 
 import android.Manifest
-import android.app.Activity
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -25,7 +25,9 @@ import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
+import androidx.activity.ComponentActivity
 import com.example.myapp.camera.CameraController
 import com.example.myapp.camera.Recorder
 import com.example.myapp.ui.AspectSurfaceView
@@ -34,8 +36,6 @@ import com.example.myapp.ui.GridOverlay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import android.content.Intent
-import androidx.activity.ComponentActivity
 
 class MainActivity : ComponentActivity() {
 
@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var zoomWheel: FocusWheel
     private lateinit var zoomReadout: TextView
     private lateinit var zoomPopup: LinearLayout
+    private lateinit var evLabel: TextView
+    private lateinit var evSlider: SeekBar
 
     private var recorder: Recorder? = null
     private var pendingUri: Uri? = null
@@ -69,6 +71,10 @@ class MainActivity : ComponentActivity() {
     private var zoomMin = 1f
     private var zoomMax = 1f
     private var zoomVisible = false
+
+    // Exposure compensation state. evLower is the index at the left end of the slider.
+    private var evLower = 0
+    private var evStepEv = 0f
 
     private val timerHandler = Handler(Looper.getMainLooper())
     private val timerTick = object : Runnable {
@@ -97,6 +103,9 @@ class MainActivity : ComponentActivity() {
         val zoomRange = camera.zoomRange()
         zoomMin = zoomRange.first
         zoomMax = zoomRange.second
+        val evRange = camera.exposureRange()
+        evLower = evRange.first
+        evStepEv = camera.exposureStepEv()
 
         // The preview fills the whole screen. AspectSurfaceView letterboxes it to 16:9.
         preview = AspectSurfaceView(this)
@@ -111,7 +120,9 @@ class MainActivity : ComponentActivity() {
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceReady = false
-                if(started){
+                // The preview went away (for example, the settings screen opened). Release the camera
+                // so it can reopen cleanly when the surface returns.
+                if (started) {
                     started = false
                     camera.stop()
                 }
@@ -134,7 +145,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Top bar: transient status on the left, timer centred across the top.
+        // Top bar: status on the left, exposure slider in the centre, settings on the right.
         val topBar = FrameLayout(this)
 
         statusText = TextView(this).apply {
@@ -151,21 +162,50 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        timerText = TextView(this).apply {
+        evLabel = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 11f
             typeface = Typeface.MONOSPACE
-            text = "00:00:00"
-            pill(this, dp(12), dp(6))
+            pill(this, dp(8), dp(4))
+        }
+        evSlider = SeekBar(this).apply {
+            max = evRange.second - evLower
+            progress = -evLower // index 0, which is no compensation
+            isEnabled = evRange.second > evLower
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (fromUser) onExposureSliderChanged(progress)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar) {}
+            })
+        }
+        val evGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                evLabel,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                evSlider,
+                LinearLayout.LayoutParams(dp(180), LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { setMargins(dp(8), 0, 0, 0) }
+            )
         }
         topBar.addView(
-            timerText,
+            evGroup,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             )
         )
+        updateEvLabel(0)
 
         // Settings button, pinned to the top right.
         val settingsButton = Button(this).apply {
@@ -185,7 +225,7 @@ class MainActivity : ComponentActivity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END
             )
-        )        
+        )
 
         overlay.addView(
             topBar,
@@ -249,7 +289,7 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        // Bottom bar: left half holds ZOOM above AF/MF, right half holds REC.
+        // Bottom bar: left half holds ZOOM above AF/MF, the centre holds the timer, right half holds REC.
         recordButton = Button(this).apply {
             text = "REC"
             setTextColor(Color.WHITE)
@@ -278,6 +318,14 @@ class MainActivity : ComponentActivity() {
             isAllCaps = false
             pill(this, dp(12), dp(6))
             setOnClickListener { toggleFocusMode() }
+        }
+
+        timerText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            typeface = Typeface.MONOSPACE
+            text = "00:00:00"
+            pill(this, dp(12), dp(6))
         }
 
         val leftStack = LinearLayout(this).apply {
@@ -316,6 +364,14 @@ class MainActivity : ComponentActivity() {
         bottomBar.addView(
             leftHalf,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        bottomBar.addView(
+            timerText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         )
 
         val rightHalf = FrameLayout(this)
@@ -442,6 +498,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---- Exposure compensation ----
+
+    private fun onExposureSliderChanged(progress: Int) {
+        val index = progress + evLower
+        camera.setExposureIndex(index)
+        updateEvLabel(index)
+    }
+
+    // Shows the exposure value in EV, for example "EV +0.7". Index 0 is no compensation.
+    private fun updateEvLabel(index: Int) {
+        evLabel.text = String.format(Locale.US, "EV %+.1f", index * evStepEv)
+    }
+
     // ---- Zoom ----
 
     private fun toggleZoomPopup() {
@@ -459,7 +528,7 @@ class MainActivity : ComponentActivity() {
         zoomVisible = false
     }
 
-    // Places the popup just above the ZOOM button, left-aligned with it.
+    // Places the popup just above the ZOOM button, shifted right so it isn't flush with the screen edge.
     private fun positionZoomPopup() {
         val rootLoc = IntArray(2)
         val btnLoc = IntArray(2)

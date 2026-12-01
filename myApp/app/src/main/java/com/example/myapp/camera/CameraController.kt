@@ -32,6 +32,9 @@ class CameraController(context: Context) {
     // Digital zoom ratio. 1.0 is the default framing, and the sensor is cropped as this rises.
     @Volatile private var zoomRatio = 1f
 
+    // Exposure compensation index. 0 is the camera's normal brightness.
+    @Volatile private var exposureIndex = 0
+
     private val backId: String? by lazy {
         manager.cameraIdList.firstOrNull {
             manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
@@ -57,6 +60,22 @@ class CameraController(context: Context) {
         return 1f to max
     }
 
+    // The lowest and highest exposure compensation indexes the camera supports. (0, 0) means none.
+    fun exposureRange(): Pair<Int, Int> {
+        val id = backId ?: return 0 to 0
+        val range = manager.getCameraCharacteristics(id)
+            .get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return 0 to 0
+        return range.lower to range.upper
+    }
+
+    // EV value of one index step, for example 0.33 when the camera steps in thirds of a stop.
+    fun exposureStepEv(): Float {
+        val id = backId ?: return 0f
+        val step = manager.getCameraCharacteristics(id)
+            .get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) ?: return 0f
+        return step.numerator.toFloat() / step.denominator.toFloat()
+    }
+
     // Pass null for autofocus, or a diopter value for manual focus.
     fun setFocusDiopters(diopters: Float?) {
         focusDiopters = diopters
@@ -65,6 +84,11 @@ class CameraController(context: Context) {
 
     fun setZoomRatio(ratio: Float) {
         zoomRatio = ratio
+        handler.post { runCatching { applyRequest() } }
+    }
+
+    fun setExposureIndex(index: Int) {
+        exposureIndex = index
         handler.post { runCatching { applyRequest() } }
     }
 
@@ -144,7 +168,7 @@ class CameraController(context: Context) {
         }, handler)
     }
 
-    // Builds the repeating request from the current surfaces, template, focus, and zoom.
+    // Builds the repeating request from the current surfaces, template, focus, zoom, and exposure.
     private fun applyRequest() {
         val cam = device ?: return
         val s = session ?: return
@@ -164,6 +188,8 @@ class CameraController(context: Context) {
                 set(CaptureRequest.LENS_FOCUS_DISTANCE, d)
             }
 
+            set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, exposureIndex)
+
             if (Build.VERSION.SDK_INT >= 30) {
                 set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
             }
@@ -177,13 +203,10 @@ class CameraController(context: Context) {
         session = null
         device?.close()
         device = null
-    }    
+    }
 
     fun release() {
-        session?.close()
-        session = null
-        device?.close()
-        device = null
+        stop()
         thread.quitSafely()
     }
 }
