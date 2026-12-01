@@ -34,8 +34,10 @@ import com.example.myapp.ui.GridOverlay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.content.Intent
+import androidx.activity.ComponentActivity
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
     private lateinit var camera: CameraController
     private lateinit var root: FrameLayout
@@ -160,6 +162,26 @@ class MainActivity : Activity() {
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             )
         )
+
+        // Settings button, pinned to the top right.
+        val settingsButton = Button(this).apply {
+            text = "SET"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isAllCaps = false
+            pill(this, dp(12), dp(6))
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+            }
+        }
+        topBar.addView(
+            settingsButton,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            )
+        )        
 
         overlay.addView(
             topBar,
@@ -397,7 +419,7 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(
-        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+        requestCode: Int, permissions: Array<String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 1 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
