@@ -39,6 +39,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import com.example.myapp.ui.CropGuideOverlay
+import android.view.KeyEvent
 
 class MainActivity : ComponentActivity() {
 
@@ -892,6 +893,21 @@ class MainActivity : ComponentActivity() {
         if (::cropGuide.isInitialized) {
             cropGuide.setGuide(AppSettings.cropGuide(this))
         }
+    }
+
+    // Volume up starts and stops recording. Holding the key does not repeat the action.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (event?.repeatCount == 0 && recordButton.isEnabled) toggleRecord()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    // Consume the matching key release too, so the system volume panel doesn't appear.
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) return true
+        return super.onKeyUp(keyCode, event)
     }
     override fun onDestroy() {
         super.onDestroy()
