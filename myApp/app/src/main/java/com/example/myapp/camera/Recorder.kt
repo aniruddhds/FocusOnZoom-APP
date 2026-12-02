@@ -10,12 +10,15 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 // Owns the HEVC encoder and the MP4 file. The camera writes into inputSurface.
-class Recorder(private val pfd: ParcelFileDescriptor, private val orientationHint: Int) {
+class Recorder(
+    private val pfd: ParcelFileDescriptor,
+    private val orientationHint: Int,
+    private val frameRate: Int
+) {
 
     companion object {
         const val WIDTH = 3840
         const val HEIGHT = 2160
-        const val FPS = 30
         const val BITRATE = 50_000_000
         const val ENCODER = "c2.mtk.hevc.encoder"
     }
@@ -35,7 +38,7 @@ class Recorder(private val pfd: ParcelFileDescriptor, private val orientationHin
             setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
-            setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+            setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
         codec = MediaCodec.createByCodecName(ENCODER)

@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -43,7 +45,8 @@ class SettingsActivity : ComponentActivity() {
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    var selected by remember { mutableStateOf(AppSettings.cropGuide(context)) }
+    var crop by remember { mutableStateOf(AppSettings.cropGuide(context)) }
+    var frameRate by remember { mutableStateOf(AppSettings.frameRate(context)) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -52,8 +55,9 @@ fun SettingsScreen(onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -69,6 +73,29 @@ fun SettingsScreen(onBack: () -> Unit) {
                 )
             }
 
+            // Frame rate
+            Text(
+                text = "Frame rate",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = "Used for the next recording. 4K is kept at either rate.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            FrameRate.entries.forEach { option ->
+                OptionRow(
+                    label = option.label,
+                    selected = frameRate == option,
+                    onClick = {
+                        frameRate = option
+                        AppSettings.setFrameRate(context, option)
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Crop guides
             Text(
                 text = "Crop guides",
                 style = MaterialTheme.typography.titleMedium
@@ -77,30 +104,39 @@ fun SettingsScreen(onBack: () -> Unit) {
                 text = "Shades the area outside the chosen frame on the live preview. The recording is not cropped.",
                 style = MaterialTheme.typography.bodyMedium
             )
-
             CropGuide.entries.forEach { option ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectable(
-                            selected = selected == option,
-                            onClick = {
-                                selected = option
-                                AppSettings.setCropGuide(context, option)
-                            },
-                            role = Role.RadioButton
-                        )
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(selected = selected == option, onClick = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = option.label,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                }
+                OptionRow(
+                    label = option.label,
+                    selected = crop == option,
+                    onClick = {
+                        crop = option
+                        AppSettings.setCropGuide(context, option)
+                    }
+                )
             }
         }
+    }
+}
+
+// One radio option. The whole row is tappable.
+@Composable
+private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = selected,
+                onClick = onClick,
+                role = Role.RadioButton
+            )
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge
+        )
     }
 }

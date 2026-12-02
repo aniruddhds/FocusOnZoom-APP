@@ -775,7 +775,8 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val rec = Recorder(pfd, recordingOrientationHint())
+        val fps = AppSettings.frameRate(this).fps
+        val rec = Recorder(pfd, recordingOrientationHint(),fps)
         val encoderSurface = try {
             rec.prepare()
         } catch (e: Exception) {
@@ -795,7 +796,7 @@ class MainActivity : ComponentActivity() {
         timerText.text = "00:00:00"
         timerHandler.post(timerTick)
 
-        camera.startRecording(preview.holder.surface, encoderSurface) { message ->
+        camera.startRecording(preview.holder.surface, encoderSurface,fps) { message ->
             runOnUiThread { showStatus(message, 8_000) }
         }
     }

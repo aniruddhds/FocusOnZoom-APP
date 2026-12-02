@@ -16,11 +16,6 @@ import android.view.Surface
 // The only class that talks to Camera2. Keeps the camera open and rebuilds requests when settings change.
 class CameraController(context: Context) {
 
-    companion object {
-        // 1/60 s. At 30fps this is a 180-degree shutter.
-        private const val DEFAULT_SHUTTER_NS = 16_666_667L
-    }
-
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val thread = HandlerThread("camera").apply { start() }
     private val handler = Handler(thread.looper)
@@ -31,6 +26,9 @@ class CameraController(context: Context) {
     private var surfaces: List<Surface> = emptyList()
     private var template = CameraDevice.TEMPLATE_PREVIEW
     private var recording = false
+
+    // Frame rate used while recording. Preview runs without a fixed rate.
+    @Volatile private var recordFps = 30
 
     // Null means autofocus. A value means manual focus at that distance, in diopters (1 / metres).
     @Volatile private var focusDiopters: Float? = null
@@ -119,7 +117,9 @@ class CameraController(context: Context) {
         execute(listOf(preview), CameraDevice.TEMPLATE_PREVIEW, record = false, onFail = onFail) {}
     }
 
-    fun startRecording(preview: Surface, encoder: Surface, onFail: (String) -> Unit) {
+    // fps is the frame rate for this recording. It also sets the shutter for manual ISO.
+    fun startRecording(preview: Surface, encoder: Surface, fps: Int, onFail: (String) -> Unit) {
+        recordFps = fps
         execute(listOf(preview, encoder), CameraDevice.TEMPLATE_RECORD, record = true, onFail = onFail) {}
     }
 
@@ -191,12 +191,15 @@ class CameraController(context: Context) {
         }, handler)
     }
 
-    // Shutter for manual ISO, clamped to what the sensor allows.
+    // A 180-degree shutter for the current frame rate: 1 / (2 x fps), clamped to what the sensor allows.
+    // Preview has no fixed rate, so it uses 30 fps as the reference.
     private fun manualShutterNs(): Long {
-        val id = backId ?: return DEFAULT_SHUTTER_NS
+        val fps = if (recording) recordFps else 30
+        val target = 1_000_000_000L / (2L * fps)
+        val id = backId ?: return target
         val range = manager.getCameraCharacteristics(id)
-            .get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return DEFAULT_SHUTTER_NS
-        return DEFAULT_SHUTTER_NS.coerceIn(range.lower, range.upper)
+            .get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return target
+        return target.coerceIn(range.lower, range.upper)
     }
 
     // Builds the repeating request from the current surfaces, template, focus, zoom, exposure, and ISO.
@@ -206,7 +209,7 @@ class CameraController(context: Context) {
         val iso = isoValue
         val request = cam.createCaptureRequest(template).apply {
             surfaces.forEach { addTarget(it) }
-            if (recording) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
+            if (recording) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(recordFps, recordFps))
 
             val d = focusDiopters
             if (d == null) {

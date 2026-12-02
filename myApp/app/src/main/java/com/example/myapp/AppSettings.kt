@@ -14,20 +14,36 @@ enum class CropGuide(val label: String, val ratio: Float?) {
     }
 }
 
+// The frame rates the recording can use. fps is the value the camera and encoder are set to.
+enum class FrameRate(val label: String, val fps: Int) {
+    FPS_24("24 fps", 24),
+    FPS_30("30 fps", 30);
+
+    companion object {
+        fun fromName(name: String?): FrameRate = entries.firstOrNull { it.name == name } ?: FPS_30
+    }
+}
+
 // Saves app settings between launches using SharedPreferences.
 object AppSettings {
     private const val PREFS = "camprobe_settings"
     private const val KEY_CROP = "crop_guide"
+    private const val KEY_FRAME_RATE = "frame_rate"
 
-    fun cropGuide(context: Context): CropGuide {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return CropGuide.fromName(prefs.getString(KEY_CROP, null))
-    }
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun cropGuide(context: Context): CropGuide =
+        CropGuide.fromName(prefs(context).getString(KEY_CROP, null))
 
     fun setCropGuide(context: Context, guide: CropGuide) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_CROP, guide.name)
-            .apply()
+        prefs(context).edit().putString(KEY_CROP, guide.name).apply()
+    }
+
+    fun frameRate(context: Context): FrameRate =
+        FrameRate.fromName(prefs(context).getString(KEY_FRAME_RATE, null))
+
+    fun setFrameRate(context: Context, rate: FrameRate) {
+        prefs(context).edit().putString(KEY_FRAME_RATE, rate.name).apply()
     }
 }
