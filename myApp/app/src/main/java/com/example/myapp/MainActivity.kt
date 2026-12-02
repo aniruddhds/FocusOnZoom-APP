@@ -19,10 +19,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
-import android.view.HapticFeedbackConstants
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var statusText: TextView
     private lateinit var timerText: TextView
     private lateinit var preview: AspectSurfaceView
+    private lateinit var leftStack: LinearLayout
     private lateinit var focusToggle: Button
     private lateinit var focusWheel: FocusWheel
     private lateinit var focusReadout: TextView
@@ -54,6 +55,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var zoomWheel: FocusWheel
     private lateinit var zoomReadout: TextView
     private lateinit var zoomPopup: LinearLayout
+    private lateinit var isoToggle: Button
+    private lateinit var isoWheel: FocusWheel
+    private lateinit var isoReadout: TextView
+    private lateinit var isoPopup: LinearLayout
+    private lateinit var isoAutoButton: Button
     private lateinit var evLabel: TextView
     private lateinit var evSlider: SeekBar
 
@@ -72,11 +78,21 @@ class MainActivity : ComponentActivity() {
     // Zoom state. The wheel runs from the lowest to the highest zoom the camera supports.
     private var zoomMin = 1f
     private var zoomMax = 1f
-    private var zoomVisible = false
+
+    // ISO state. The wheel runs logarithmically from isoMin to isoMax. Auto is the default.
+    private var isoMin = 0
+    private var isoMax = 0
+    private var manualIso = false
+
+    // Only one of the side popups (zoom or ISO) can be open at a time. Null means none is open.
+    private var openPopup: LinearLayout? = null
 
     // Exposure compensation state. evLower is the index at the left end of the slider.
+    private var evSupported = false
     private var evLower = 0
     private var evStepEv = 0f
+
+    // The whole EV value the slider last ticked on. Null while the slider is between whole numbers.
     private var lastWholeEv: Int? = null
 
     private val timerHandler = Handler(Looper.getMainLooper())
@@ -108,7 +124,11 @@ class MainActivity : ComponentActivity() {
         zoomMax = zoomRange.second
         val evRange = camera.exposureRange()
         evLower = evRange.first
+        evSupported = evRange.second > evRange.first
         evStepEv = camera.exposureStepEv()
+        val isoRange = camera.isoRange()
+        isoMin = isoRange.first
+        isoMax = isoRange.second
 
         // The preview fills the whole screen. AspectSurfaceView letterboxes it to 16:9.
         preview = AspectSurfaceView(this)
@@ -150,7 +170,7 @@ class MainActivity : ComponentActivity() {
         }
 
         // Top bar: status on the left, exposure slider in the centre, settings on the right.
-        val topBar = FrameLayout(this).apply{
+        val topBar = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
         }
@@ -178,7 +198,7 @@ class MainActivity : ComponentActivity() {
         evSlider = SeekBar(this).apply {
             max = evRange.second - evLower
             progress = -evLower // index 0, which is no compensation
-            isEnabled = evRange.second > evLower
+            isEnabled = evSupported
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                     if (fromUser) onExposureSliderChanged(progress)
@@ -296,7 +316,7 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        // Bottom bar: left half holds ZOOM above AF/MF, the centre holds the timer, right half holds REC.
+        // Bottom bar: left half holds ISO, ZOOM and AF/MF stacked, the centre holds the timer, right half holds REC.
         recordButton = Button(this).apply {
             text = "REC"
             setTextColor(Color.WHITE)
@@ -310,13 +330,21 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { toggleRecord() }
         }
 
+        isoToggle = Button(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isAllCaps = false
+            pill(this, dp(12), dp(6))
+            setOnClickListener { togglePopup(isoPopup) }
+        }
+
         zoomToggle = Button(this).apply {
             text = "ZOOM"
             setTextColor(Color.WHITE)
             textSize = 12f
             isAllCaps = false
             pill(this, dp(12), dp(6))
-            setOnClickListener { toggleZoomPopup() }
+            setOnClickListener { togglePopup(zoomPopup) }
         }
 
         focusToggle = Button(this).apply {
@@ -335,10 +363,17 @@ class MainActivity : ComponentActivity() {
             pill(this, dp(12), dp(6))
         }
 
-        val leftStack = LinearLayout(this).apply {
+        leftStack = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.START
         }
+        leftStack.addView(
+            isoToggle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+        )
         leftStack.addView(
             zoomToggle,
             LinearLayout.LayoutParams(
@@ -373,6 +408,7 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
 
+        timerText.translationY = dp(10).toFloat()
         bottomBar.addView(
             timerText,
             LinearLayout.LayoutParams(
@@ -381,7 +417,6 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        timerText.translationY = dp(10).toFloat()
         val rightHalf = FrameLayout(this)
         rightHalf.addView(
             recordButton,
@@ -404,7 +439,7 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        // Zoom popup: a readout and a transparent wheel. It sits above the ZOOM button and is hidden by default.
+        // Zoom popup: a readout and a transparent wheel. Hidden until ZOOM is tapped.
         zoomReadout = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 13f
@@ -412,30 +447,41 @@ class MainActivity : ComponentActivity() {
             text = "1.0x"
             pill(this, dp(10), dp(4))
         }
-
         zoomWheel = FocusWheel(this).apply {
             value = 0f
             onChange = { v -> onZoomDragged(v) }
         }
+        zoomPopup = popupColumn(zoomReadout, zoomWheel)
 
-        zoomPopup = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            visibility = View.GONE
+        // ISO popup: same size and place as the zoom popup. Tapping the readout switches AUTO and manual.
+        isoReadout = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            pill(this, dp(10), dp(4))
+        }
+        isoWheel = FocusWheel(this).apply {
+            value = 0f
+            onChange = { v -> onIsoDragged(v) }
+        }
+        isoAutoButton = Button(this).apply {
+            text = "AUTO"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isAllCaps = false
+            pill(this, dp(12), dp(6))
+            setOnClickListener { setIsoAuto() }
+        }
+        isoPopup = popupColumn(isoReadout, isoWheel).apply {
             addView(
-                zoomReadout,
+                isoAutoButton,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
-            addView(
-                zoomWheel,
-                LinearLayout.LayoutParams(dp(56), dp(180)).apply { setMargins(0, dp(8), 0, 0) }
+                ).apply { setMargins(0, dp(8), 0, 0) }
             )
         }
-
-        // Root stacks: black background, preview, thirds grid, controls, then the zoom popup on top.
+        // Root stacks: black background, preview, thirds grid, controls, then the popups on top.
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         root.addView(
             preview,
@@ -467,14 +513,23 @@ class MainActivity : ComponentActivity() {
                 Gravity.START or Gravity.BOTTOM
             )
         )
+        root.addView(
+            isoPopup,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.START or Gravity.BOTTOM
+            )
+        )
 
-        // Tapping any empty part of the screen closes the zoom popup. Buttons and wheels consume their own taps.
+        // Tapping any empty part of the screen closes an open popup. Buttons and wheels consume their own taps.
         root.isClickable = true
-        root.setOnClickListener { if (zoomVisible) hideZoomPopup() }
+        root.setOnClickListener { if (openPopup != null) hidePopups() }
 
         setContentView(root)
         updateFocusUi()
         updateZoomUi()
+        updateIsoUi()
 
         showStatus("Starting camera...", 4000)
 
@@ -506,6 +561,92 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---- Popups (zoom and ISO share one space, so only one is open at a time) ----
+
+    // A popup is a readout above a transparent wheel. Hidden until its button opens it.
+    private fun popupColumn(readout: TextView, wheel: FocusWheel): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            addView(
+                readout,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                wheel,
+                LinearLayout.LayoutParams(dp(56), dp(150)).apply { setMargins(0, dp(8), 0, 0) }
+            )
+        }
+
+    private fun togglePopup(popup: LinearLayout) {
+        if (openPopup === popup) hidePopups() else showPopup(popup)
+    }
+
+    private fun showPopup(popup: LinearLayout) {
+        positionPopups()
+        zoomPopup.visibility = if (popup === zoomPopup) View.VISIBLE else View.GONE
+        isoPopup.visibility = if (popup === isoPopup) View.VISIBLE else View.GONE
+        openPopup = popup
+    }
+
+    private fun hidePopups() {
+        zoomPopup.visibility = View.GONE
+        isoPopup.visibility = View.GONE
+        openPopup = null
+    }
+
+    // Places both popups just above the left button stack, shifted right so they aren't flush with the edge.
+    private fun positionPopups() {
+        val rootLoc = IntArray(2)
+        val stackLoc = IntArray(2)
+        root.getLocationInWindow(rootLoc)
+        leftStack.getLocationInWindow(stackLoc)
+        val left = stackLoc[0] - rootLoc[0] + dp(40)
+        val bottom = root.height - (stackLoc[1] - rootLoc[1]) + dp(8)
+        for (popup in listOf(zoomPopup, isoPopup)) {
+            val lp = popup.layoutParams as FrameLayout.LayoutParams
+            lp.leftMargin = left
+            lp.bottomMargin = bottom
+            popup.layoutParams = lp
+        }
+    }
+
+    // ---- ISO ----
+
+    private fun onIsoDragged(v: Float) {
+        manualIso = true
+        camera.setIso(isoFromWheel(v))
+        updateIsoUi()
+    }
+
+    // Returns to automatic exposure. Dragging the ISO wheel switches back to manual.
+    private fun setIsoAuto() {
+        manualIso = false
+        camera.setIso(null)
+        updateIsoUi()
+    }
+    // Wheel value 0 is the lowest ISO and 1 is the highest. Logarithmic, rounded to the nearest 10.
+    private fun isoFromWheel(v: Float): Int {
+        if (isoMax <= isoMin) return isoMin
+        val raw = isoMin * Math.pow(isoMax.toDouble() / isoMin, v.toDouble())
+        return (Math.round(raw / 10.0) * 10).toInt().coerceIn(isoMin, isoMax)
+    }
+
+    // Keeps the ISO button, popup readout, and EV slider in step with the current ISO mode.
+    private fun updateIsoUi() {
+        val supported = isoMax > isoMin
+        isoToggle.isEnabled = supported
+        val value = "ISO ${isoFromWheel(isoWheel.value)}"
+        isoToggle.text = if (manualIso) value else "ISO AUTO"
+        isoReadout.text = if (manualIso) value else "AUTO"
+        // Exposure compensation has no effect while ISO is manual, so the EV slider is turned off then.
+        evSlider.isEnabled = evSupported && !manualIso
+    }
+
     // ---- Exposure compensation ----
 
     private fun onExposureSliderChanged(progress: Int) {
@@ -513,14 +654,16 @@ class MainActivity : ComponentActivity() {
         camera.setExposureIndex(index)
         updateEvLabel(index)
 
+        // Tick when the slider lands on a whole EV value. Leaving a whole number resets the state,
+        // so returning to the same number ticks again.
         val ev = index * evStepEv
         val whole = Math.round(ev)
         val onWhole = abs(ev - whole) < 0.05f
 
-        if(!onWhole){
+        if (!onWhole) {
             lastWholeEv = null
-        } else if(whole != lastWholeEv){
-            lastWholeEv = whole
+        } else if (whole != lastWholeEv) {
+            lastWholeEv = whole.toInt()
             evSlider.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
     }
@@ -531,33 +674,6 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---- Zoom ----
-
-    private fun toggleZoomPopup() {
-        if (zoomVisible) hideZoomPopup() else showZoomPopup()
-    }
-
-    private fun showZoomPopup() {
-        positionZoomPopup()
-        zoomPopup.visibility = View.VISIBLE
-        zoomVisible = true
-    }
-
-    private fun hideZoomPopup() {
-        zoomPopup.visibility = View.GONE
-        zoomVisible = false
-    }
-
-    // Places the popup just above the ZOOM button, shifted right so it isn't flush with the screen edge.
-    private fun positionZoomPopup() {
-        val rootLoc = IntArray(2)
-        val btnLoc = IntArray(2)
-        root.getLocationInWindow(rootLoc)
-        zoomToggle.getLocationInWindow(btnLoc)
-        val lp = zoomPopup.layoutParams as FrameLayout.LayoutParams
-        lp.leftMargin = btnLoc[0] - rootLoc[0] + dp(40)
-        lp.bottomMargin = root.height - (btnLoc[1] - rootLoc[1]) + dp(8)
-        zoomPopup.layoutParams = lp
-    }
 
     private fun onZoomDragged(v: Float) {
         val ratio = zoomFromWheel(v)

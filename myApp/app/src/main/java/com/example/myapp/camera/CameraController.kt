@@ -15,6 +15,12 @@ import android.view.Surface
 
 // The only class that talks to Camera2. Keeps the camera open and rebuilds requests when settings change.
 class CameraController(context: Context) {
+
+    companion object {
+        // 1/60 s. At 30fps this is a 180-degree shutter.
+        private const val DEFAULT_SHUTTER_NS = 16_666_667L
+    }
+
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val thread = HandlerThread("camera").apply { start() }
     private val handler = Handler(thread.looper)
@@ -34,6 +40,9 @@ class CameraController(context: Context) {
 
     // Exposure compensation index. 0 is the camera's normal brightness.
     @Volatile private var exposureIndex = 0
+
+    // Manual ISO. Null means auto exposure. When set, the camera uses this ISO and a fixed shutter.
+    @Volatile private var isoValue: Int? = null
 
     private val backId: String? by lazy {
         manager.cameraIdList.firstOrNull {
@@ -76,6 +85,14 @@ class CameraController(context: Context) {
         return step.numerator.toFloat() / step.denominator.toFloat()
     }
 
+    // The lowest and highest ISO the sensor supports. (0, 0) means none.
+    fun isoRange(): Pair<Int, Int> {
+        val id = backId ?: return 0 to 0
+        val range = manager.getCameraCharacteristics(id)
+            .get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return 0 to 0
+        return range.lower to range.upper
+    }
+
     // Pass null for autofocus, or a diopter value for manual focus.
     fun setFocusDiopters(diopters: Float?) {
         focusDiopters = diopters
@@ -89,6 +106,12 @@ class CameraController(context: Context) {
 
     fun setExposureIndex(index: Int) {
         exposureIndex = index
+        handler.post { runCatching { applyRequest() } }
+    }
+
+    // Pass null for auto exposure, or an ISO value for manual exposure.
+    fun setIso(iso: Int?) {
+        isoValue = iso
         handler.post { runCatching { applyRequest() } }
     }
 
@@ -168,10 +191,19 @@ class CameraController(context: Context) {
         }, handler)
     }
 
-    // Builds the repeating request from the current surfaces, template, focus, zoom, and exposure.
+    // Shutter for manual ISO, clamped to what the sensor allows.
+    private fun manualShutterNs(): Long {
+        val id = backId ?: return DEFAULT_SHUTTER_NS
+        val range = manager.getCameraCharacteristics(id)
+            .get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return DEFAULT_SHUTTER_NS
+        return DEFAULT_SHUTTER_NS.coerceIn(range.lower, range.upper)
+    }
+
+    // Builds the repeating request from the current surfaces, template, focus, zoom, exposure, and ISO.
     private fun applyRequest() {
         val cam = device ?: return
         val s = session ?: return
+        val iso = isoValue
         val request = cam.createCaptureRequest(template).apply {
             surfaces.forEach { addTarget(it) }
             if (recording) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
@@ -188,7 +220,15 @@ class CameraController(context: Context) {
                 set(CaptureRequest.LENS_FOCUS_DISTANCE, d)
             }
 
-            set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, exposureIndex)
+            if (iso == null) {
+                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, exposureIndex)
+            } else {
+                // Manual exposure ignores exposure compensation, so it is left out here.
+                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                set(CaptureRequest.SENSOR_EXPOSURE_TIME, manualShutterNs())
+            }
 
             if (Build.VERSION.SDK_INT >= 30) {
                 set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
