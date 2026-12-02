@@ -39,6 +39,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import com.example.myapp.ui.CropGuideOverlay
+
 import android.view.KeyEvent
 
 class MainActivity : ComponentActivity() {
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var evLabel: TextView
     private lateinit var evSlider: SeekBar
     private lateinit var cropGuide: CropGuideOverlay
+    private lateinit var gridOverlay: GridOverlay
 
     private var recorder: Recorder? = null
     private var pendingUri: Uri? = null
@@ -494,8 +496,9 @@ class MainActivity : ComponentActivity() {
                 Gravity.CENTER
             )
         )
+        gridOverlay = GridOverlay(this)
         root.addView(
-            GridOverlay(this),
+            gridOverlay,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -887,14 +890,13 @@ class MainActivity : ComponentActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    // Re-reads the crop guide setting every time the camera screen comes back, including after Settings.
+    // Re-reads the crop guide and composition settings every time the camera screen comes back.
     override fun onResume() {
         super.onResume()
-        if (::cropGuide.isInitialized) {
-            cropGuide.setGuide(AppSettings.cropGuide(this))
-        }
+        cropGuide.setGuide(AppSettings.cropGuide(this))
+        gridOverlay.setStyle(AppSettings.composition(this))
     }
-
+    
     // Volume up starts and stops recording. Holding the key does not repeat the action.
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {

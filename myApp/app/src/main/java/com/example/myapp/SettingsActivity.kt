@@ -45,8 +45,9 @@ class SettingsActivity : ComponentActivity() {
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    var crop by remember { mutableStateOf(AppSettings.cropGuide(context)) }
     var frameRate by remember { mutableStateOf(AppSettings.frameRate(context)) }
+    var crop by remember { mutableStateOf(AppSettings.cropGuide(context)) }
+    var composition by remember { mutableStateOf(AppSettings.composition(context)) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -56,7 +57,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(start = 24.dp, top = 48.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -111,6 +112,28 @@ fun SettingsScreen(onBack: () -> Unit) {
                     onClick = {
                         crop = option
                         AppSettings.setCropGuide(context, option)
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Composition grid
+            Text(
+                text = "Composition grid",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = "Guide lines drawn on the live preview to help with framing.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            CompositionGrid.entries.forEach { option ->
+                OptionRow(
+                    label = option.label,
+                    selected = composition == option,
+                    onClick = {
+                        composition = option
+                        AppSettings.setComposition(context, option)
                     }
                 )
             }
