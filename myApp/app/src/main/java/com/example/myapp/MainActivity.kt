@@ -38,6 +38,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import com.example.myapp.ui.CropGuideOverlay
 
 class MainActivity : ComponentActivity() {
 
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var isoAutoButton: Button
     private lateinit var evLabel: TextView
     private lateinit var evSlider: SeekBar
+    private lateinit var cropGuide: CropGuideOverlay
 
     private var recorder: Recorder? = null
     private var pendingUri: Uri? = null
@@ -498,6 +500,15 @@ class MainActivity : ComponentActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        // Crop guides sit above the grid and below the controls, so the shading never covers buttons.
+        cropGuide = CropGuideOverlay(this)
+        root.addView(
+            cropGuide,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
         root.addView(
             overlay,
             FrameLayout.LayoutParams(
@@ -874,6 +885,13 @@ class MainActivity : ComponentActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    // Re-reads the crop guide setting every time the camera screen comes back, including after Settings.
+    override fun onResume() {
+        super.onResume()
+        if (::cropGuide.isInitialized) {
+            cropGuide.setGuide(AppSettings.cropGuide(this))
+        }
+    }
     override fun onDestroy() {
         super.onDestroy()
         timerHandler.removeCallbacks(timerTick)

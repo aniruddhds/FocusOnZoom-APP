@@ -11,14 +11,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 class SettingsActivity : ComponentActivity() {
@@ -34,6 +42,9 @@ class SettingsActivity : ComponentActivity() {
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var selected by remember { mutableStateOf(AppSettings.cropGuide(context)) }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
@@ -58,11 +69,38 @@ fun SettingsScreen(onBack: () -> Unit) {
                 )
             }
 
-            // Placeholder. Frame rate and composition grids will go here.
             Text(
-                text = "Frame rate and composition grids will go here.",
+                text = "Crop guides",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = "Shades the area outside the chosen frame on the live preview. The recording is not cropped.",
                 style = MaterialTheme.typography.bodyMedium
             )
+
+            CropGuide.entries.forEach { option ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = selected == option,
+                            onClick = {
+                                selected = option
+                                AppSettings.setCropGuide(context, option)
+                            },
+                            role = Role.RadioButton
+                        )
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = selected == option, onClick = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = option.label,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+            }
         }
     }
 }
