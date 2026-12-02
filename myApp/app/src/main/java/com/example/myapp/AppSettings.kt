@@ -16,6 +16,7 @@ enum class CropGuide(val label: String, val ratio: Float?) {
 
 // The frame rates the recording can use. fps is the value the camera and encoder are set to.
 enum class FrameRate(val label: String, val fps: Int) {
+    FPS_15("15 fps", 15);
     FPS_24("24 fps", 24),
     FPS_30("30 fps", 30);
 
